@@ -26,6 +26,12 @@ BlinkkShell is a small TCP client-server application for sending a limited set o
   - `exit`: closes the current client session without stopping the server.
 - Handles multiple client connections.
 
+## Beta Updates
+
+Work is currently underway to port existing Windows-only commands to Linux (and macOS). These changes are currently available **in beta only in the pushed source code** and are not yet part of an official release:
+
+- **`msg <text>`**: Cross-platform support has been added in the latest pushed code, allowing message boxes to be displayed on **Windows, Linux, and macOS**.
+
 ## Requirements
 
 - **.NET SDK 10** to build and run the server.
