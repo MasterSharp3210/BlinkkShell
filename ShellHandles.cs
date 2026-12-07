@@ -122,7 +122,7 @@ namespace BlinkkShell
             return $"""
                 BlinkkShell Channel
                 =================
-                  Version     : 1.2.0
+                  Version     : 1.3.0
                   Computer    : {Environment.MachineName}
                   Account     : {Environment.UserName}
                   Process ID  : {currentProcess.Id}
