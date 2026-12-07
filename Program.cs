@@ -20,7 +20,7 @@ namespace BlinkkShell
                 return;
             }
 
-            Console.WriteLine($"BlinkkShell Server v1.2.0 - {Environment.OSVersion}");
+            Console.WriteLine($"BlinkkShell Server v1.3.0 - {Environment.OSVersion}");
             Console.WriteLine($"Process ID: {Process.GetCurrentProcess().Id}");
 
             Console.WriteLine("Streaming Channel 1 - Main Shell");
