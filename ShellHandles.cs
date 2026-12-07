@@ -47,12 +47,12 @@ namespace BlinkkShell
                   uptime         Show how long the computer has been running.
                   shelluptime    Show how long the BlinkkShell process has been running.
                   time           Show the server's local date and time.
-                  start <proc>   Start a new process on the server (Windows only).
+                  start <proc>   Start a new process on the server.
                   ping           Check that the server responds.
                   procs          Show a list of running processes on the server.
-                  kill <pid>     Terminate a process by its ID (Windows only, requires admin).
+                  kill <pid>     Terminate a process by its ID.
                   cmdmsg <text>  Display a message on the server console.
-                  msg <text>     Display a message on the server (Windows only).
+                  msg <text>     Display a message on the server.
                   exit           Close this client session.
 
                 Commands are case-insensitive.
@@ -84,14 +84,6 @@ namespace BlinkkShell
 
         private static string KillProcess(string processIdStr)
         {
-            if (!OperatingSystem.IsWindows())
-                return "The kill command is only available on Windows.";
-            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
-            WindowsPrincipal principal = new WindowsPrincipal(identity);
-
-            if (!principal.IsInRole(WindowsBuiltInRole.Administrator))
-                return "Permission denied. You must run the server as an administrator to terminate processes.";
-
             if (!int.TryParse(processIdStr, out int processId) || processId <= 0)
                 return "Invalid process ID. Usage: kill <process_id>";
 
@@ -102,6 +94,7 @@ namespace BlinkkShell
                 string processName = process.ProcessName;
 
                 process.Kill();
+                process.WaitForExit();
 
                 return $"Process {processName} (PID: {processId}) has been terminated.";
             }
@@ -116,6 +109,10 @@ namespace BlinkkShell
             catch (System.ComponentModel.Win32Exception ex)
             {
                 return $"Access denied or failed to terminate process {processId}: {ex.Message}";
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return $"Access denied. The server account cannot terminate process {processId}: {ex.Message}";
             }
         }
 
@@ -149,15 +146,35 @@ namespace BlinkkShell
         private static string GetWhoAmIInfo()
         {
             string username = Environment.UserName;
-            string domain = Environment.UserDomainName;
-            if (!OperatingSystem.IsWindows())
-                return $"Current User: {domain}\\{username}\nAdmin Mode: Unavailable (Windows only)";
+            if (OperatingSystem.IsWindows())
+            {
+                using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+                WindowsPrincipal principal = new WindowsPrincipal(identity);
+                bool isAdmin = principal.IsInRole(WindowsBuiltInRole.Administrator);
+                string adminStatus = isAdmin ? "YES (Administrator / Elevated)" : "NO (Standard User)";
+                return $"Current User: {Environment.UserDomainName}\\{username}\nAdmin Mode: {adminStatus}";
+            }
 
-            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
-            WindowsPrincipal principal = new WindowsPrincipal(identity);
-            bool isAdmin = principal.IsInRole(WindowsBuiltInRole.Administrator);
-            string adminStatus = isAdmin ? "YES (Administrator / Elevated)" : "NO (Standard User)";
-            return $"Current User: {domain}\\{username}\nAdmin Mode: {adminStatus}";
+            bool isUnixRoot = OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
+                ? IsUnixRoot()
+                : false;
+            string unixAdminStatus = isUnixRoot ? "YES (Root / Elevated)" : "NO (Standard User)";
+            return $"Current User: {username}\nAdmin Mode: {unixAdminStatus}";
+        }
+
+        [DllImport("libc", SetLastError = true)]
+        private static extern uint geteuid();
+
+        private static bool IsUnixRoot()
+        {
+            try
+            {
+                return geteuid() == 0;
+            }
+            catch (DllNotFoundException)
+            {
+                return string.Equals(Environment.UserName, "root", StringComparison.OrdinalIgnoreCase);
+            }
         }
 
         private static string ShowConsoleMessage(string message)
@@ -210,18 +227,10 @@ namespace BlinkkShell
                 }
                 else if (OperatingSystem.IsLinux())
                 {
-                    // Zenity
-                    startInfo = new ProcessStartInfo
-                    {
-                        FileName = "zenity",
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    };
-
-                    startInfo.ArgumentList.Add("--info");
-                    startInfo.ArgumentList.Add("--title=BlinkkShell Message");
-                    startInfo.ArgumentList.Add("--text=" + message);
-                    startInfo.ArgumentList.Add("--no-wrap");
+                    if (TryStartLinuxMessage(message, out ProcessStartInfo linuxStartInfo))
+                        startInfo = linuxStartInfo;
+                    else
+                        return "Failed to display the message: no supported Linux GUI utility (zenity, kdialog, or notify-send) was found.";
                 }
                 else if (OperatingSystem.IsMacOS())
                 {
@@ -269,23 +278,116 @@ namespace BlinkkShell
             }
         }
 
+        private static bool TryStartLinuxMessage(string message, out ProcessStartInfo startInfo)
+        {
+            ProcessStartInfo zenity = new()
+            {
+                FileName = "zenity",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            zenity.ArgumentList.Add("--info");
+            zenity.ArgumentList.Add("--title=BlinkkShell Message");
+            zenity.ArgumentList.Add("--text=" + message);
+            zenity.ArgumentList.Add("--no-wrap");
+
+            if (CanStart(zenity))
+            {
+                startInfo = zenity;
+                return true;
+            }
+
+            ProcessStartInfo kdialog = new()
+            {
+                FileName = "kdialog",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            kdialog.ArgumentList.Add("--title");
+            kdialog.ArgumentList.Add("BlinkkShell Message");
+            kdialog.ArgumentList.Add("--msgbox");
+            kdialog.ArgumentList.Add(message);
+
+            if (CanStart(kdialog))
+            {
+                startInfo = kdialog;
+                return true;
+            }
+
+            ProcessStartInfo notifySend = new()
+            {
+                FileName = "notify-send",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            notifySend.ArgumentList.Add("BlinkkShell Message");
+            notifySend.ArgumentList.Add(message);
+
+            if (CanStart(notifySend))
+            {
+                startInfo = notifySend;
+                return true;
+            }
+
+            startInfo = null!;
+            return false;
+        }
+
+        private static bool CanStart(ProcessStartInfo startInfo)
+        {
+            string? path = Environment.GetEnvironmentVariable("PATH");
+            if (string.IsNullOrWhiteSpace(path))
+                return File.Exists(startInfo.FileName);
+
+            foreach (string directory in path.Split(Path.PathSeparator))
+            {
+                if (string.IsNullOrWhiteSpace(directory))
+                    continue;
+
+                if (File.Exists(Path.Combine(directory.Trim(), startInfo.FileName)))
+                    return true;
+            }
+
+            return false;
+        }
+
         private static string StartProcess(string processName)
         {
-            if (!OperatingSystem.IsWindows())
-                return "The start command is only available on Windows.";
-
             if (string.IsNullOrWhiteSpace(processName))
                 return "Usage: start <process>";
 
             try
             {
-                using Process? process = Process.Start(new ProcessStartInfo
+                ProcessStartInfo startInfo;
+
+                if (OperatingSystem.IsWindows())
                 {
-                    FileName = "cmd.exe",
-                    ArgumentList = { "/C", processName },
-                    CreateNoWindow = true,
-                    UseShellExecute = false
-                });
+                    startInfo = new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        CreateNoWindow = true,
+                        UseShellExecute = false
+                    };
+                    startInfo.ArgumentList.Add("/C");
+                    startInfo.ArgumentList.Add(processName);
+                }
+                else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                {
+                    startInfo = new ProcessStartInfo
+                    {
+                        FileName = "/bin/sh",
+                        CreateNoWindow = true,
+                        UseShellExecute = false
+                    };
+                    startInfo.ArgumentList.Add("-c");
+                    startInfo.ArgumentList.Add(processName);
+                }
+                else
+                {
+                    return "Unsupported operating system.";
+                }
+
+                using Process? process = Process.Start(startInfo);
                 return process == null ? "Failed to start the process." : $"Process started with ID: {process.Id}";
             }
             catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
